@@ -42,6 +42,8 @@ window.__ModuleLoader__.load({
       remove: '移除',
       none: '还没选',
       needPicked: '先在「指挥」里选一个站',
+      fallbackTrying: '你选的站都试过了，改用部署默认 {name}',
+      fallbackNote: '列表全不可用时回退到部署默认模型',
     }
     const en = {
       trigger: 'Relay',
@@ -68,6 +70,8 @@ window.__ModuleLoader__.load({
       remove: 'Remove',
       none: 'Nothing picked yet',
       needPicked: 'Pick a station under Leader first',
+      fallbackTrying: 'Your stations did not answer, trying the deployment default {name}',
+      fallbackNote: 'Falls back to the deployment default when nothing in the list answers',
     }
 
     function fill(text, params) {
@@ -320,6 +324,22 @@ window.__ModuleLoader__.load({
         apply({ ...config, [role]: picked.filter((_, i) => i !== index) })
       }, [apply, config, picked, role])
 
+      /** Create a session on one route; returns the session id or throws. */
+      const openOn = useCallback(async (route) => {
+        const workspaceId = resolveWorkspaceId(ctx)
+        const created = unwrap(
+          await ctx.remote.session.create(workspaceId === undefined ? {} : { workspaceId }),
+          'create',
+        )
+        const sessionId = created && created.sessionId
+        if (!sessionId) throw new Error('no session id returned')
+        unwrap(
+          await ctx.remote.session.selectModel({ sessionId, provider: route.provider, model: route.model }),
+          'selectModel',
+        )
+        return sessionId
+      }, [ctx])
+
       const startSession = useCallback(async () => {
         const list = config.leader
         if (list.length === 0) {
@@ -327,21 +347,13 @@ window.__ModuleLoader__.load({
           return
         }
         setMessage('')
-        const workspaceId = resolveWorkspaceId(ctx)
         let lastError = ''
+
+        // 1) 用户排的优先级，按顺序试
         for (const route of list) {
           setBusy(labelOf(route))
           try {
-            const created = unwrap(
-              await ctx.remote.session.create(workspaceId === undefined ? {} : { workspaceId }),
-              'create',
-            )
-            const sessionId = created && created.sessionId
-            if (!sessionId) throw new Error('no session id returned')
-            unwrap(
-              await ctx.remote.session.selectModel({ sessionId, provider: route.provider, model: route.model }),
-              'selectModel',
-            )
+            const sessionId = await openOn(route)
             setBusy('')
             onClose()
             ctx.uiWorkspace.openSession(sessionId)
@@ -350,9 +362,26 @@ window.__ModuleLoader__.load({
             lastError = String((reason && reason.message) || reason || 'unknown')
           }
         }
+
+        // 2) 全不可用，最后回退到部署默认模型
+        const fallback = catalog && catalog.default
+        if (fallback && typeof fallback.provider === 'string' && typeof fallback.model === 'string') {
+          const route = { provider: fallback.provider, model: fallback.model }
+          setBusy(t('fallbackTrying', { name: labelOf(route) }))
+          try {
+            const sessionId = await openOn(route)
+            setBusy('')
+            onClose()
+            ctx.uiWorkspace.openSession(sessionId)
+            return
+          } catch (reason) {
+            lastError = String((reason && reason.message) || reason || 'unknown')
+          }
+        }
+
         setBusy('')
         setMessage(t('createFailed', { message: lastError }))
-      }, [config.leader, ctx, onClose, t])
+      }, [catalog, config.leader, ctx, onClose, openOn, t])
 
       const copySnippet = useCallback(async () => {
         const snippet = JSON.stringify({ leader: config.leader, worker: config.worker }, null, 2)
@@ -488,7 +517,9 @@ window.__ModuleLoader__.load({
         },
       },
         h('div', { style: { flex: 1, ...(message === '' ? MUTED : DANGER), fontSize: 11 } },
-          busy === '' ? footerLeft : t('startBusy', { name: busy })),
+          busy === ''
+            ? (message === '' ? t('fallbackNote') : footerLeft)
+            : busy),
         h('button', { type: 'button', onClick: () => { void copySnippet() }, style: CHIP }, t('copy')),
         h('button', {
           type: 'button',
