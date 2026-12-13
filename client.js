@@ -1,14 +1,19 @@
 /**
  * Relay dispatch — browser half.
  *
- * A compact trigger in `conversation.composer.dock` opens a fixed command-panel
- * overlay: search, a scrollable candidate list, and two ordered role lists
- * (指挥 / 执行). Picking a row toggles it into the active role; picked rows are
- * green with a check mark, numbered by priority, and can be reordered. The
- * order is the failover order — the first station that answers wins.
+ * Trigger sits in `conversation.composer.dock`. The panel has a search box, a
+ * scrollable candidate list, and two role lists.
+ *
+ * 指挥 (leader) is LIVE: its check mark is the session's real model, read from
+ * `modelDirectories.directoryFor(sessionId).store`, and clicking a row calls
+ * `session.selectModel` on the open session — one source of truth, the same one
+ * the built-in composer model row shows.
+ *
+ * 执行 (worker) is a PLAN: it only records an ordered list for workflow scripts
+ * and never touches the current session.
  */
 window.__ModuleLoader__.load({
-  id: '@local/relay-dispatch',
+  id: 'dsh-relay-dispatch',
   factory(require) {
     const React = require('react')
     const h = React.createElement
@@ -20,11 +25,14 @@ window.__ModuleLoader__.load({
     const zh = {
       trigger: '中转站',
       title: '中转站调度',
-      hint: '点一下加入当前角色，再点取消。顺序就是优先级，第一个用不了自动试下一个。',
+      hintLeader: '点一下立即把当前会话切到这个站；列表顺序是下次开新对话时的优先级。',
+      hintWorker: '执行只是方案，不会改动当前会话；workflow 脚本读这份顺序。',
       search: '搜索站名、模型名…',
       leader: '指挥',
       worker: '执行',
-      picked: '已选（按优先级）',
+      picked: '方案（按优先级）',
+      current: '当前会话',
+      noCurrent: '当前会话模型未知',
       candidates: '可选',
       empty: '没有匹配的站',
       noCatalog: '还没有拿到模型列表',
@@ -33,26 +41,31 @@ window.__ModuleLoader__.load({
       close: '关闭',
       copy: '复制 stations.json',
       copied: '已复制',
-      opening: '正在新开对话…',
-      createFailed: '开对话失败：{message}',
-      start: '用第一个可用站开对话',
+      start: '按方案开新对话',
       startBusy: '正在试 {name}…',
+      switched: '已切到 {name}',
+      switchFailed: '切换失败：{message}',
+      createFailed: '开对话失败：{message}',
+      noSession: '当前没有打开的会话，先在输入框里发一句话或开一个对话',
       up: '上移',
       down: '下移',
       remove: '移除',
-      none: '还没选',
-      needPicked: '先在「指挥」里选一个站',
-      fallbackTrying: '你选的站都试过了，改用部署默认 {name}',
-      fallbackNote: '列表全不可用时回退到部署默认模型',
+      none: '还没排',
+      needPicked: '先把站加进方案',
+      fallbackNote: '方案全不可用时回退到部署默认模型',
+      planOnly: '仅方案',
     }
     const en = {
       trigger: 'Relay',
       title: 'Relay dispatch',
-      hint: 'Click to add to the current role, click again to remove. Order is priority — the first station that answers wins.',
+      hintLeader: 'Click to switch the open session to that station now; the list order is the priority for the next new conversation.',
+      hintWorker: 'Worker is a plan only — it never touches the open session; workflow scripts read this order.',
       search: 'Search station or model…',
       leader: 'Leader',
       worker: 'Worker',
-      picked: 'Picked (by priority)',
+      picked: 'Plan (by priority)',
+      current: 'Session',
+      noCurrent: 'Session model unknown',
       candidates: 'Candidates',
       empty: 'No matching station',
       noCatalog: 'Model list not loaded yet',
@@ -61,17 +74,19 @@ window.__ModuleLoader__.load({
       close: 'Close',
       copy: 'Copy stations.json',
       copied: 'Copied',
-      opening: 'Starting a conversation…',
-      createFailed: 'Could not start: {message}',
-      start: 'Start a conversation with the first available',
+      start: 'Start a new conversation from the plan',
       startBusy: 'Trying {name}…',
+      switched: 'Switched to {name}',
+      switchFailed: 'Switch failed: {message}',
+      createFailed: 'Could not start: {message}',
+      noSession: 'No open session — send a message or open a conversation first',
       up: 'Move up',
       down: 'Move down',
       remove: 'Remove',
-      none: 'Nothing picked yet',
-      needPicked: 'Pick a station under Leader first',
-      fallbackTrying: 'Your stations did not answer, trying the deployment default {name}',
-      fallbackNote: 'Falls back to the deployment default when nothing in the list answers',
+      none: 'Nothing queued',
+      needPicked: 'Add a station to the plan first',
+      fallbackNote: 'Falls back to the deployment default when the plan has nothing left',
+      planOnly: 'plan only',
     }
 
     function fill(text, params) {
@@ -90,9 +105,9 @@ window.__ModuleLoader__.load({
     }
 
     const sameRoute = (a, b) => a && b && a.provider === b.provider && a.model === b.model
+    const labelOf = (route) => (route ? route.provider + '·' + route.model : '')
 
     function loadConfig() {
-      const legacyKey = 'relay-dispatch.config.v2'
       const toList = (value) => {
         if (Array.isArray(value)) {
           return value
@@ -105,7 +120,9 @@ window.__ModuleLoader__.load({
         return []
       }
       try {
-        const raw = localStorage.getItem(STORE_KEY) || localStorage.getItem(legacyKey)
+        const raw = localStorage.getItem(STORE_KEY)
+          || localStorage.getItem('relay-dispatch.config.v2')
+          || localStorage.getItem('relay-dispatch.config.v1')
         if (!raw) return { leader: [], worker: [] }
         const parsed = JSON.parse(raw)
         return { leader: toList(parsed.leader), worker: toList(parsed.worker) }
@@ -130,7 +147,7 @@ window.__ModuleLoader__.load({
         for (const model of group.models) {
           if (!model || typeof model.id !== 'string') continue
           rows.push({
-            key: `${group.id}/${model.id}`,
+            key: group.id + '/' + model.id,
             provider: group.id,
             providerName: group.name || group.id,
             model: model.id,
@@ -141,8 +158,63 @@ window.__ModuleLoader__.load({
       return rows
     }
 
-    function labelOf(route) {
-      return route ? `${route.provider}·${route.model}` : ''
+    /** The open session's id: slot props first, then the sessions service. */
+    function resolveSessionId(ctx, props) {
+      try {
+        const p = props || {}
+        if (p.sessionId) return p.sessionId
+        if (p.session && p.session.sessionId) return p.session.sessionId
+        const sessions = ctx.get ? ctx.get('sessions') : null
+        const current = sessions && sessions.list && sessions.list.getSnapshot().current
+        if (current) return current
+      } catch {
+        /* fall through to unknown */
+      }
+      return ''
+    }
+
+    /** The model seat the host's own composer row renders — same store, same value. */
+    function useSessionModel(ctx, sessionId) {
+      const [model, setModel] = useState(null)
+      useEffect(() => {
+        setModel(null)
+        if (!sessionId) return undefined
+        let directories = null
+        try {
+          directories = ctx.get ? ctx.get('modelDirectories') : null
+        } catch {
+          /* not injected */
+        }
+        if (!directories) {
+          try {
+            directories = ctx.modelDirectories || null
+          } catch {
+            /* unavailable */
+          }
+        }
+        if (!directories || typeof directories.directoryFor !== 'function') return undefined
+        let store = null
+        try {
+          const directory = directories.directoryFor(sessionId)
+          store = directory && directory.store
+        } catch {
+          return undefined
+        }
+        if (!store || typeof store.getSnapshot !== 'function') return undefined
+        const publish = () => {
+          const snapshot = store.getSnapshot()
+          const current = snapshot && snapshot.current
+          if (current && typeof current.provider === 'string' && typeof current.model === 'string') {
+            setModel({ provider: current.provider, model: current.model })
+          } else {
+            setModel(null)
+          }
+        }
+        publish()
+        if (typeof store.subscribe !== 'function') return undefined
+        return store.subscribe(publish)
+      }, [ctx, sessionId])
+      return model
     }
 
     function resolveWorkspaceId(ctx) {
@@ -172,23 +244,24 @@ window.__ModuleLoader__.load({
       cursor: 'pointer',
       whiteSpace: 'nowrap',
     }
-    const MUTED = {
-      color: 'var(--dsw-alias-text-secondary, rgba(127,127,127,.9))',
-      fontSize: 12,
-      lineHeight: 1.5,
-    }
+    const MUTED = { color: 'var(--dsw-alias-text-secondary, rgba(127,127,127,.9))', fontSize: 12, lineHeight: 1.5 }
     const DANGER = { ...MUTED, color: 'var(--dsw-alias-text-danger, #c0392b)' }
-    const GREEN_TEXT = { color: '#2ea043' }
+    const GREEN = '#2ea043'
     const PICKED_ROW = {
       display: 'flex',
       alignItems: 'center',
       gap: 6,
       padding: '5px 8px',
       borderRadius: 7,
-      border: '1px solid rgba(46,160,67,.45)',
-      background: 'rgba(46,160,67,.14)',
+      border: '1px solid var(--dsw-alias-border-subtle, rgba(127,127,127,.3))',
+      background: 'rgba(127,127,127,.06)',
       fontSize: 12,
       marginBottom: 4,
+    }
+    const PICKED_LIVE = {
+      ...PICKED_ROW,
+      border: '1px solid rgba(46,160,67,.55)',
+      background: 'rgba(46,160,67,.14)',
     }
     const MINI = {
       height: 20,
@@ -204,13 +277,15 @@ window.__ModuleLoader__.load({
       cursor: 'pointer',
     }
 
-    function StationBar({ ctx }) {
+    function StationBar({ ctx, props }) {
       const t = (key, params) => fill(ctx.locale.bind(NS)(key), params)
       const [config, setConfig] = useState(loadConfig)
       const [catalog, setCatalog] = useState(null)
       const [loadError, setLoadError] = useState('')
       const [open, setOpen] = useState(false)
       const alive = useRef(true)
+      const sessionId = resolveSessionId(ctx, props)
+      const current = useSessionModel(ctx, sessionId)
 
       useEffect(() => {
         alive.current = true
@@ -234,20 +309,12 @@ window.__ModuleLoader__.load({
         return () => { alive.current = false }
       }, [])
 
-      const rows = useMemo(() => rowsOf(catalog), [catalog])
-      const failures = useMemo(
-        () => (catalog && Array.isArray(catalog.failures) ? catalog.failures : []),
-        [catalog],
-      )
-
       const apply = useCallback((next) => {
         setConfig(next)
         saveConfig(next)
       }, [])
 
-      const summary = [labelOf(config.leader[0]), labelOf(config.worker[0])]
-        .filter(Boolean)
-        .join('  →  ')
+      const summary = current ? labelOf(current) : labelOf(config.leader[0])
 
       return h('div', null,
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, padding: '6px 2px 2px' } },
@@ -258,17 +325,21 @@ window.__ModuleLoader__.load({
             title: t('title'),
           },
             h('span', { style: { fontWeight: 600 } }, t('trigger')),
-            summary ? h('span', { style: { opacity: 0.7 } }, summary) : null,
+            summary ? h('span', { style: { opacity: 0.75 } }, summary) : null,
             h('span', { style: { opacity: 0.6 } }, '⌄'),
           ),
         ),
         open
-          ? h(Panel, { ctx, t, rows, failures, loadError, catalog, config, apply, onClose: () => setOpen(false) })
+          ? h(Panel, {
+            ctx, props, t, sessionId, current, catalog, loadError, config, apply,
+            rows: rowsOf(catalog),
+            onClose: () => setOpen(false),
+          })
           : null,
       )
     }
 
-    function Panel({ ctx, t, rows, failures, loadError, catalog, config, apply, onClose }) {
+    function Panel({ ctx, t, sessionId, current, catalog, loadError, config, apply, rows, onClose }) {
       const [role, setRole] = useState('leader')
       const [query, setQuery] = useState('')
       const [busy, setBusy] = useState('')
@@ -276,7 +347,6 @@ window.__ModuleLoader__.load({
       const inputRef = useRef(null)
 
       useEffect(() => { inputRef.current?.focus() }, [])
-
       useEffect(() => {
         const onKey = (event) => {
           if (event.key === 'Escape') {
@@ -289,8 +359,10 @@ window.__ModuleLoader__.load({
       }, [onClose])
 
       const picked = config[role]
-      const pickedKeys = useMemo(() => new Set(picked.map((route) => `${route.provider}/${route.model}`)), [picked])
-
+      const failures = useMemo(
+        () => (catalog && Array.isArray(catalog.failures) ? catalog.failures : []),
+        [catalog],
+      )
       const filtered = useMemo(() => {
         const q = query.trim().toLowerCase()
         if (q === '') return rows
@@ -301,14 +373,15 @@ window.__ModuleLoader__.load({
           || row.modelName.toLowerCase().includes(q))
       }, [rows, query])
 
-      const toggle = useCallback((row) => {
+      const enqueue = useCallback((row, moveFirst) => {
         const route = { provider: row.provider, model: row.model }
-        const exists = picked.some((item) => sameRoute(item, route))
-        const next = exists
-          ? picked.filter((item) => !sameRoute(item, route))
-          : [...picked, route]
+        const rest = picked.filter((item) => !sameRoute(item, route))
+        const next = moveFirst ? [route, ...rest] : [...rest, route]
         apply({ ...config, [role]: next })
-        setMessage('')
+      }, [apply, config, picked, role])
+
+      const dequeue = useCallback((index) => {
+        apply({ ...config, [role]: picked.filter((_, i) => i !== index) })
       }, [apply, config, picked, role])
 
       const move = useCallback((index, delta) => {
@@ -320,24 +393,59 @@ window.__ModuleLoader__.load({
         apply({ ...config, [role]: next })
       }, [apply, config, picked, role])
 
-      const remove = useCallback((index) => {
-        apply({ ...config, [role]: picked.filter((_, i) => i !== index) })
-      }, [apply, config, picked, role])
+      /** 指挥：真的切当前会话，并把这个站放到方案首位。 */
+      const switchNow = useCallback(async (row) => {
+        const route = { provider: row.provider, model: row.model }
+        enqueue(row, true)
+        if (!sessionId) {
+          setMessage(t('noSession'))
+          return
+        }
+        if (sameRoute(current, route)) {
+          setMessage(t('switched', { name: labelOf(route) }))
+          return
+        }
+        setBusy(row.key)
+        setMessage('')
+        try {
+          unwrap(
+            await ctx.remote.session.selectModel({
+              sessionId,
+              provider: route.provider,
+              model: route.model,
+            }),
+            'selectModel',
+          )
+          setMessage(t('switched', { name: labelOf(route) }))
+        } catch (reason) {
+          setMessage(t('switchFailed', { message: String((reason && reason.message) || reason || 'unknown') }))
+        } finally {
+          setBusy('')
+        }
+      }, [ctx, current, enqueue, sessionId, t])
 
-      /** Create a session on one route; returns the session id or throws. */
+      const onClickRow = useCallback((row) => {
+        if (role === 'worker') {
+          enqueue(row, false)
+          setMessage('')
+          return
+        }
+        void switchNow(row)
+      }, [enqueue, role, switchNow])
+
       const openOn = useCallback(async (route) => {
         const workspaceId = resolveWorkspaceId(ctx)
         const created = unwrap(
           await ctx.remote.session.create(workspaceId === undefined ? {} : { workspaceId }),
           'create',
         )
-        const sessionId = created && created.sessionId
-        if (!sessionId) throw new Error('no session id returned')
+        const id = created && created.sessionId
+        if (!id) throw new Error('no session id returned')
         unwrap(
-          await ctx.remote.session.selectModel({ sessionId, provider: route.provider, model: route.model }),
+          await ctx.remote.session.selectModel({ sessionId: id, provider: route.provider, model: route.model }),
           'selectModel',
         )
-        return sessionId
+        return id
       }, [ctx])
 
       const startSession = useCallback(async () => {
@@ -348,37 +456,32 @@ window.__ModuleLoader__.load({
         }
         setMessage('')
         let lastError = ''
-
-        // 1) 用户排的优先级，按顺序试
         for (const route of list) {
-          setBusy(labelOf(route))
+          setBusy(t('startBusy', { name: labelOf(route) }))
           try {
-            const sessionId = await openOn(route)
+            const id = await openOn(route)
             setBusy('')
             onClose()
-            ctx.uiWorkspace.openSession(sessionId)
+            ctx.uiWorkspace.openSession(id)
             return
           } catch (reason) {
             lastError = String((reason && reason.message) || reason || 'unknown')
           }
         }
-
-        // 2) 全不可用，最后回退到部署默认模型
         const fallback = catalog && catalog.default
         if (fallback && typeof fallback.provider === 'string' && typeof fallback.model === 'string') {
           const route = { provider: fallback.provider, model: fallback.model }
-          setBusy(t('fallbackTrying', { name: labelOf(route) }))
+          setBusy(t('startBusy', { name: labelOf(route) }))
           try {
-            const sessionId = await openOn(route)
+            const id = await openOn(route)
             setBusy('')
             onClose()
-            ctx.uiWorkspace.openSession(sessionId)
+            ctx.uiWorkspace.openSession(id)
             return
           } catch (reason) {
             lastError = String((reason && reason.message) || reason || 'unknown')
           }
         }
-
         setBusy('')
         setMessage(t('createFailed', { message: lastError }))
       }, [catalog, config.leader, ctx, onClose, openOn, t])
@@ -395,31 +498,27 @@ window.__ModuleLoader__.load({
 
       const pickedRows = picked.length === 0
         ? [h('div', { key: 'none', style: { ...MUTED, padding: '2px 4px 6px' } }, t('none'))]
-        : picked.map((route, index) => h('div', { key: `${route.provider}/${route.model}`, style: PICKED_ROW },
-          h('span', { style: { ...GREEN_TEXT, fontWeight: 700, width: 12 } }, '✓'),
-          h('span', { style: { ...MUTED, minWidth: 16 } }, String(index + 1)),
-          h('span', { style: { fontWeight: 600 } }, route.provider),
-          h('span', { style: { opacity: 0.75, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis' } }, route.model),
-          h('button', {
-            type: 'button', title: t('up'), disabled: index === 0,
-            onClick: () => move(index, -1), style: MINI,
-          }, '↑'),
-          h('button', {
-            type: 'button', title: t('down'), disabled: index === picked.length - 1,
-            onClick: () => move(index, 1), style: MINI,
-          }, '↓'),
-          h('button', {
-            type: 'button', title: t('remove'),
-            onClick: () => remove(index), style: MINI,
-          }, '✕'),
-        ))
+        : picked.map((route, index) => {
+          const live = role === 'leader' && sameRoute(current, route)
+          return h('div', { key: route.provider + '/' + route.model, style: live ? PICKED_LIVE : PICKED_ROW },
+            h('span', { style: { width: 12, color: live ? GREEN : 'transparent', fontWeight: 700 } }, live ? '✓' : '·'),
+            h('span', { style: { ...MUTED, minWidth: 16 } }, String(index + 1)),
+            h('span', { style: { fontWeight: 600 } }, route.provider),
+            h('span', { style: { opacity: 0.75, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis' } }, route.model),
+            role === 'worker' ? h('span', { style: { ...MUTED, fontSize: 10, opacity: 0.7 } }, t('planOnly')) : null,
+            h('button', { type: 'button', title: t('up'), disabled: index === 0, onClick: () => move(index, -1), style: MINI }, '↑'),
+            h('button', { type: 'button', title: t('down'), disabled: index === picked.length - 1, onClick: () => move(index, 1), style: MINI }, '↓'),
+            h('button', { type: 'button', title: t('remove'), onClick: () => dequeue(index), style: MINI }, '✕'),
+          )
+        })
 
       const candidateRows = filtered.map((row) => {
-        const active = pickedKeys.has(row.key)
+        const live = role === 'leader' && sameRoute(current, row)
+        const queued = picked.some((item) => sameRoute(item, row))
         return h('button', {
           key: row.key,
           type: 'button',
-          onClick: () => toggle(row),
+          onClick: () => onClickRow(row),
           style: {
             display: 'flex',
             width: '100%',
@@ -428,7 +527,7 @@ window.__ModuleLoader__.load({
             padding: '6px 8px',
             border: 'none',
             borderRadius: 7,
-            background: active ? 'rgba(46,160,67,.18)' : 'transparent',
+            background: live ? 'rgba(46,160,67,.18)' : (queued ? 'rgba(127,127,127,.10)' : 'transparent'),
             color: 'inherit',
             font: 'inherit',
             fontSize: 12,
@@ -436,9 +535,11 @@ window.__ModuleLoader__.load({
             cursor: 'pointer',
           },
         },
-          h('span', { style: { width: 12, ...(active ? GREEN_TEXT : { opacity: 0.25 }) } }, active ? '✓' : '·'),
+          h('span', { style: { width: 12, color: live ? GREEN : 'transparent' } }, live ? '✓' : '·'),
           h('span', { style: { minWidth: 118, fontWeight: 600 } }, row.providerName),
           h('span', { style: { opacity: 0.75, flex: 1 } }, row.modelName),
+          queued && !live ? h('span', { style: { ...MUTED, fontSize: 10 } }, '•') : null,
+          busy === row.key ? h('span', { style: { ...MUTED, fontSize: 10 } }, '…') : null,
         )
       })
 
@@ -446,11 +547,11 @@ window.__ModuleLoader__.load({
       if (loadError !== '') status.push(h('div', { key: 'err', style: DANGER }, t('failed', { message: loadError })))
       else if (catalog === null) status.push(h('div', { key: 'load', style: MUTED }, t('loading')))
       else if (rows.length === 0) {
-        const names = failures.map((failure) => failure.name || failure.id).filter(Boolean).join('、')
-        status.push(h('div', { key: 'empty', style: MUTED }, names === '' ? t('noCatalog') : `${t('noCatalog')}（${names}）`))
+        const names = failures.map((f) => f.name || f.id).filter(Boolean).join('、')
+        status.push(h('div', { key: 'empty', style: MUTED }, names === '' ? t('noCatalog') : t('noCatalog') + '（' + names + '）'))
       }
 
-      const roleTabs = h('div', { style: { display: 'flex', gap: 6, padding: '4px 12px 0' } },
+      const tabs = h('div', { style: { display: 'flex', gap: 6, padding: '4px 12px 0' } },
         ['leader', 'worker'].map((key) => {
           const active = role === key
           const count = config[key].length
@@ -463,10 +564,18 @@ window.__ModuleLoader__.load({
               height: 24,
               borderColor: active ? 'rgba(46,160,67,.55)' : undefined,
               background: active ? 'rgba(46,160,67,.16)' : 'transparent',
-          },
-          }, t(key), count > 0 ? ` ${count}` : '')
+            },
+          }, t(key), count > 0 ? ' ' + count : '')
         }),
       )
+
+      const currentLine = h('div', { style: { padding: '6px 12px 0', ...MUTED, fontSize: 11 } },
+        current
+          ? t('current') + '：' + labelOf(current)
+          : t('noCurrent'))
+
+      const hintLine = h('div', { style: { padding: '2px 12px 0', ...MUTED, fontSize: 11 } },
+        role === 'leader' ? t('hintLeader') : t('hintWorker'))
 
       const pickedSection = h('div', { style: { padding: '6px 12px 0' } },
         h('div', { style: { ...MUTED, fontSize: 11, marginBottom: 4 } }, t('picked')),
@@ -495,18 +604,17 @@ window.__ModuleLoader__.load({
       )
 
       const candidateSection = h('div', {
-        style: {
-          flex: 1,
-          minHeight: 100,
-          maxHeight: '30vh',
-          overflowY: 'auto',
-          padding: '0 6px 6px',
-        },
+        style: { flex: 1, minHeight: 100, maxHeight: '28vh', overflowY: 'auto', padding: '0 6px 6px' },
       }, status.length > 0
         ? status
-        : (filtered.length === 0 ? [h('div', { key: 'none', style: { ...MUTED, padding: 8 } }, t('empty'))] : candidateRows))
+        : (filtered.length === 0
+          ? [h('div', { key: 'none', style: { ...MUTED, padding: 8 } }, t('empty'))]
+          : candidateRows))
 
-      const footerLeft = message === '' ? t('hint') : message
+      const footerText = busy !== ''
+        ? busy
+        : (message !== '' ? message : (role === 'leader' ? t('fallbackNote') : t('hintWorker')))
+
       const footer = h('div', {
         style: {
           display: 'flex',
@@ -516,20 +624,13 @@ window.__ModuleLoader__.load({
           borderTop: '1px solid var(--dsw-alias-border-subtle, rgba(127,127,127,.18))',
         },
       },
-        h('div', { style: { flex: 1, ...(message === '' ? MUTED : DANGER), fontSize: 11 } },
-          busy === ''
-            ? (message === '' ? t('fallbackNote') : footerLeft)
-            : busy),
+        h('div', { style: { flex: 1, ...(message !== '' && busy === '' ? DANGER : MUTED), fontSize: 11 } }, footerText),
         h('button', { type: 'button', onClick: () => { void copySnippet() }, style: CHIP }, t('copy')),
         h('button', {
           type: 'button',
           onClick: () => { void startSession() },
           disabled: busy !== '',
-          style: {
-            ...CHIP,
-            borderColor: 'rgba(46,160,67,.55)',
-            background: 'rgba(46,160,67,.16)',
-          },
+          style: { ...CHIP, borderColor: 'rgba(46,160,67,.55)', background: 'rgba(46,160,67,.16)' },
         }, t('start')),
       )
 
@@ -537,9 +638,9 @@ window.__ModuleLoader__.load({
         role: 'dialog',
         'aria-label': t('title'),
         style: {
-          width: 540,
+          width: 560,
           maxWidth: '94vw',
-          maxHeight: '80vh',
+          maxHeight: '82vh',
           display: 'flex',
           flexDirection: 'column',
           borderRadius: 12,
@@ -550,11 +651,13 @@ window.__ModuleLoader__.load({
           overflow: 'hidden',
         },
       },
-        h('div', { style: { padding: '10px 12px 4px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' } },
+        h('div', { style: { padding: '10px 12px 2px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' } },
           h('div', { style: { fontWeight: 600, fontSize: 13 } }, t('title')),
           h('button', { type: 'button', onClick: onClose, style: { ...CHIP, height: 22, padding: '0 8px' } }, t('close')),
         ),
-        roleTabs,
+        tabs,
+        currentLine,
+        hintLine,
         pickedSection,
         searchRow,
         candidateSection,
@@ -584,7 +687,7 @@ window.__ModuleLoader__.load({
           name: 'conversation.composer.dock',
           id: 'relay-dispatch',
           order: 40,
-        }, () => h(StationBar, { ctx })))
+        }, (props) => h(StationBar, { ctx, props })))
       },
     }
   },
