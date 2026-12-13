@@ -12,6 +12,7 @@
 - **执行**：双模型分工里「干活」的那一侧（例如 GPT 规划审核、DeepSeek 实现）。
 - 选中的行是绿底 + `✓` + 优先级序号，`↑` `↓` 调顺序，`✕` 移除。
 - **用第一个可用站开对话**：按指挥列表顺序逐个 `session.create` + `session.selectModel`，哪个成功就打开哪个会话。
+- **兜底顺序**：你排的列表全部不可用时，最后一步落到**部署默认模型**（`modelCatalog` 的 `default`），模型不是你列表里的任何一个时才用它。
 - **复制 stations.json**：把两个数组导出成 JSON，直接粘进 workflow 模板的路由列表。
 
 配置只存在浏览器 `localStorage`（`relay-dispatch.config.v3`），不写进 DSH profile。
