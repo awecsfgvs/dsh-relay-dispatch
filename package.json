@@ -1,0 +1,64 @@
+{
+  "name": "dsh-relay-dispatch",
+  "version": "0.2.0",
+  "type": "module",
+  "description": "Relay dispatch bar for DeepSeek Harness: pick ordered leader/worker model routes across API relays and start conversations on them.",
+  "keywords": [
+    "deepseek",
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "relay",
+    "provider",
+    "model-switch",
+    "failover"
+  ],
+  "license": "MIT",
+  "author": "awecsfgvs",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/awecsfgvs/dsh-relay-dispatch.git"
+  },
+  "homepage": "https://github.com/awecsfgvs/dsh-relay-dispatch#readme",
+  "bugs": {
+    "url": "https://github.com/awecsfgvs/dsh-relay-dispatch/issues"
+  },
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "README.md",
+    "README.zh.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "peerDependencies": {
+    "react": "^18.2.0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-locale"
+      ]
+    }
+  }
+}
