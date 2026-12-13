@@ -12,6 +12,7 @@ A relay dispatch bar under the composer in [DeepSeek Harness](https://github.com
 - **执行 / Worker** — the ordered list of stations meant to do the work in a two-model setup (e.g. GPT plans and reviews, DeepSeek implements).
 - Picked rows are green with a check mark and a priority number. `↑` `↓` reorder, `✕` removes.
 - **Start conversation** walks the leader list in order, tries `session.create` + `session.selectModel` on each, and opens the first session that takes the model.
+- **Fallback order**: when nothing in your list answers, the last resort is the **deployment default model** (`modelCatalog.default`) — it is only used after every station you picked has failed.
 - **Copy stations.json** gives you the two arrays as JSON, ready to paste into a workflow template's route lists.
 
 Configuration lives in `localStorage` (`relay-dispatch.config.v3`). Nothing is written into the DSH profile.
