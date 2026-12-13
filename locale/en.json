@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Relay dispatch bar",
+    "description": "A row of relay-provider buttons under the composer: pick one station's working model and start a new conversation on it. Settings choose which stations stay pinned and which model each one defaults to.",
+    "detail": "docs/DETAIL.md"
+  }
+}
