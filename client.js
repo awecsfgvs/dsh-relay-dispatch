@@ -12,7 +12,12 @@
  * 执行 (worker) is a PLAN: it only records an ordered list for workflow scripts
  * and never touches the current session.
  */
-window.__ModuleLoader__.load({
+/* Guard the registration: the modules loader can execute this bundle twice
+ * (initial boot + HMR re-apply) and a second __ModuleLoader__.load for the same
+ * id throws "duplicate factory registration", which kills the plugin's UI. */
+if (!window.__dshRelayDispatchRegistered) {
+  window.__dshRelayDispatchRegistered = true
+  window.__ModuleLoader__.load({
   id: 'dsh-relay-dispatch',
   factory(require) {
     const React = require('react')
@@ -33,6 +38,7 @@ window.__ModuleLoader__.load({
       picked: '方案（按优先级）',
       current: '当前会话',
       noCurrent: '当前会话模型未知',
+      noSessionId: '没拿到会话 ID（诊断：点行不会有反应，请把这一行报给我）',
       candidates: '可选',
       empty: '没有匹配的站',
       noCatalog: '还没有拿到模型列表',
@@ -66,6 +72,7 @@ window.__ModuleLoader__.load({
       picked: 'Plan (by priority)',
       current: 'Session',
       noCurrent: 'Session model unknown',
+      noSessionId: 'No session id resolved (diagnostic: clicking rows will do nothing)',
       candidates: 'Candidates',
       empty: 'No matching station',
       noCatalog: 'Model list not loaded yet',
@@ -160,16 +167,25 @@ window.__ModuleLoader__.load({
 
     /** The open session's id: slot props first, then the sessions service. */
     function resolveSessionId(ctx, props) {
+      // Each probe is isolated: a cordis Proxy throws when reading a property it
+      // does not inject, and one throw must not hide the other sources.
       try {
         const p = props || {}
         if (p.sessionId) return p.sessionId
-        if (p.session && p.session.sessionId) return p.session.sessionId
+      } catch { /* proxy refusal */ }
+      try {
+        if (props && props.session && props.session.sessionId) return props.session.sessionId
+      } catch { /* proxy refusal */ }
+      try {
         const sessions = ctx.get ? ctx.get('sessions') : null
-        const current = sessions && sessions.list && sessions.list.getSnapshot().current
-        if (current) return current
-      } catch {
-        /* fall through to unknown */
-      }
+        const snapshot = sessions && sessions.list ? sessions.list.getSnapshot() : null
+        if (snapshot && snapshot.current) return snapshot.current
+      } catch { /* service unavailable */ }
+      try {
+        const sessions = ctx.sessions
+        const snapshot = sessions && sessions.list ? sessions.list.getSnapshot() : null
+        if (snapshot && snapshot.current) return snapshot.current
+      } catch { /* proxy refusal */ }
       return ''
     }
 
@@ -569,10 +585,10 @@ window.__ModuleLoader__.load({
         }),
       )
 
-      const currentLine = h('div', { style: { padding: '6px 12px 0', ...MUTED, fontSize: 11 } },
-        current
-          ? t('current') + '：' + labelOf(current)
-          : t('noCurrent'))
+      const currentText = current
+        ? t('current') + '：' + labelOf(current)
+        : (sessionId === '' ? t('noSessionId') : t('noCurrent'))
+      const currentLine = h('div', { style: { padding: '6px 12px 0', ...MUTED, fontSize: 11 } }, currentText)
 
       const hintLine = h('div', { style: { padding: '2px 12px 0', ...MUTED, fontSize: 11 } },
         role === 'leader' ? t('hintLeader') : t('hintWorker'))
@@ -691,4 +707,5 @@ window.__ModuleLoader__.load({
       },
     }
   },
-})
+  })
+}
