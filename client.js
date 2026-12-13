@@ -60,6 +60,8 @@ if (!window.__dshRelayDispatchRegistered) {
       needPicked: '先把站加进方案',
       fallbackNote: '方案全不可用时回退到部署默认模型',
       planOnly: '仅方案',
+      switchHint: '点一下切到 {name}',
+      pickedHint: '点行即切换',
     }
     const en = {
       trigger: 'Relay',
@@ -94,6 +96,8 @@ if (!window.__dshRelayDispatchRegistered) {
       needPicked: 'Add a station to the plan first',
       fallbackNote: 'Falls back to the deployment default when the plan has nothing left',
       planOnly: 'plan only',
+      switchHint: 'Click to switch to {name}',
+      pickedHint: 'click a row to switch',
     }
 
     function fill(text, params) {
@@ -516,15 +520,26 @@ if (!window.__dshRelayDispatchRegistered) {
         ? [h('div', { key: 'none', style: { ...MUTED, padding: '2px 4px 6px' } }, t('none'))]
         : picked.map((route, index) => {
           const live = role === 'leader' && sameRoute(current, route)
-          return h('div', { key: route.provider + '/' + route.model, style: live ? PICKED_LIVE : PICKED_ROW },
+          const clickable = role === 'leader'
+          const stop = (fn) => (event) => { event.stopPropagation(); fn() }
+          return h('div', {
+            key: route.provider + '/' + route.model,
+            role: clickable ? 'button' : undefined,
+            title: clickable ? t('switchHint', { name: labelOf(route) }) : t('planOnly'),
+            onClick: clickable ? () => { void switchNow({ provider: route.provider, model: route.model, key: route.provider + '/' + route.model }) } : undefined,
+            style: {
+              ...(live ? PICKED_LIVE : PICKED_ROW),
+              cursor: clickable ? 'pointer' : 'default',
+            },
+          },
             h('span', { style: { width: 12, color: live ? GREEN : 'transparent', fontWeight: 700 } }, live ? '✓' : '·'),
             h('span', { style: { ...MUTED, minWidth: 16 } }, String(index + 1)),
             h('span', { style: { fontWeight: 600 } }, route.provider),
             h('span', { style: { opacity: 0.75, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis' } }, route.model),
             role === 'worker' ? h('span', { style: { ...MUTED, fontSize: 10, opacity: 0.7 } }, t('planOnly')) : null,
-            h('button', { type: 'button', title: t('up'), disabled: index === 0, onClick: () => move(index, -1), style: MINI }, '↑'),
-            h('button', { type: 'button', title: t('down'), disabled: index === picked.length - 1, onClick: () => move(index, 1), style: MINI }, '↓'),
-            h('button', { type: 'button', title: t('remove'), onClick: () => dequeue(index), style: MINI }, '✕'),
+            h('button', { type: 'button', title: t('up'), disabled: index === 0, onClick: stop(() => move(index, -1)), style: MINI }, '↑'),
+            h('button', { type: 'button', title: t('down'), disabled: index === picked.length - 1, onClick: stop(() => move(index, 1)), style: MINI }, '↓'),
+            h('button', { type: 'button', title: t('remove'), onClick: stop(() => dequeue(index)), style: MINI }, '✕'),
           )
         })
 
@@ -594,7 +609,8 @@ if (!window.__dshRelayDispatchRegistered) {
         role === 'leader' ? t('hintLeader') : t('hintWorker'))
 
       const pickedSection = h('div', { style: { padding: '6px 12px 0' } },
-        h('div', { style: { ...MUTED, fontSize: 11, marginBottom: 4 } }, t('picked')),
+        h('div', { style: { ...MUTED, fontSize: 11, marginBottom: 4 } },
+          t('picked') + (role === 'leader' ? '  ·  ' + t('pickedHint') : '')),
         pickedRows,
       )
 
